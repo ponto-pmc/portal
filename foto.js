@@ -70,7 +70,8 @@ const CONFIG = {
     // reflexo nos olhos
     glareFracMax: 0.07,     // fração de pixels estourados dentro da íris
     // sombra nos olhos
-    eyeShadowRatioMin: 0.50,// brilho da pálpebra ÷ brilho da bochecha
+    eyeShadowRatioMin: 0.50,// brilho da pálpebra ÷ brilho da bochecha do mesmo lado
+    eyeShadowContrastMin: 0.25, // sombra só bloqueia junto com pouco contraste no mesmo olho
     hairDarkRatio: 0.68,    // pixel mais escuro que essa fração do brilho da pele = possível cabelo
     eyeStrandRatio: 0.55,   // pixel da parte branca do olho mais escuro que essa fração da pele = mecha/sombra
     eyeCoverRatioMax: 0.55, // contraste do olho mais "chapado" ÷ olho mais nítido: abaixo disso, um olho parece coberto
@@ -231,6 +232,7 @@ function checkBackground(img, P, T) {
   m.bgDarkAll = patches.length > 0 && considered.length === 0;
   const ref = (considered.find(p => p.plain) || patches[0]);
   m.bgColor = ref ? ref.rgb : null;
+  m.bgReliable = considered.some(p => p.plain);
   m.bgLuma = ref ? ref.luma : NaN;
   m.bgSat = considered.length ? mean(considered.map(p => p.sat)) : NaN;
   m.bgStd = considered.length ? Math.max(...considered.map(p => p.std)) : NaN;
@@ -288,7 +290,8 @@ function checkEyeShadow(img, P) {
   const sR = percentile(boxLumas(img, sock(rb)), 0.75), sL = percentile(boxLumas(img, sock(lb)), 0.75);
   const cR = percentile(boxLumas(img, cheek(P[50])), 0.6), cL = percentile(boxLumas(img, cheek(P[280])), 0.6);
   const ref = (cR + cL) / 2 || 1;
-  return { eyeShadow: Math.min(sR, sL) / ref, eyeSockR: sR, eyeSockL: sL, cheekRef: ref,
+  const eyeShadowR = sR / (cR || 1), eyeShadowL = sL / (cL || 1);
+  return { eyeShadow: Math.min(eyeShadowR, eyeShadowL), eyeShadowR, eyeShadowL, eyeSockR: sR, eyeSockL: sL, cheekRef: ref,
            eyeAsym: Math.abs(sR - sL) / Math.max(sR, sL, 1) };
 }
 
@@ -352,7 +355,7 @@ function blend(blendshapes, name) {
    REGRAS → MENSAGENS (o que a pessoa lê quando a foto é recusada)
    ===================================================================== */
 function evaluate(img, faces, blendshapes, sharpImg = img) {
-  const T = CONFIG.T, reasons = [], M = {};
+  const T = CONFIG.T, reasons = [], warnings = [], M = {};
   const lm = faces[0]; let nFaces = faces.length;
   if (nFaces > 1) {   // 2º rosto só conta se for relevante (evita falso positivo em fundo/estampa)
     const wd = f => Math.abs(f[454].x - f[234].x);
@@ -427,16 +430,9 @@ function evaluate(img, faces, blendshapes, sharpImg = img) {
   if (M.blurred)
     R('desfocada', 'Rosto sem nitidez', 'Os detalhes dos olhos, sobrancelhas ou nariz estão suavizados. Limpe a lente, segure o aparelho firme, toque no rosto para focar e tire outra foto.');
 
-  // Fundo
-  const bg = checkBackground(img, P, T); Object.assign(M, bg);
-  if (bg.bgDarkAll) {
-    R('fundo', 'Fundo fora do padrão', 'O fundo está escuro. Use uma parede branca ou de cor bem clara.');
-  } else if (!bg.bgOk) {
-    let why = 'O fundo precisa ser liso e claro. Use uma parede lisa, sem objetos, quadros ou sombras atrás de você.';
-    if (bg.bgLuma < T.bgLumaMin) why = 'O fundo está escuro. Use uma parede branca ou de cor bem clara.';
-    else if (bg.bgSat > T.bgSatMax) why = 'O fundo é colorido. Use uma parede branca ou de cor bem clara e neutra.';
-    R('fundo', 'Fundo fora do padrão', why);
-  }
+  // A imagem original ajuda a localizar o contorno da cabeça. O fundo é
+  // avaliado no recorte escolhido para o cadastro.
+  Object.assign(M, checkBackground(img, P, T));
 
   // Óculos
   Object.assign(M, checkGlasses(img, P));
@@ -448,19 +444,21 @@ function evaluate(img, faces, blendshapes, sharpImg = img) {
   if (M.glare > T.glareFracMax)
     R('reflexo', 'Reflexo de luz nos olhos', 'Há um brilho forte nos olhos. Evite flash e fontes de luz muito fortes de frente (janela ou lâmpada), e olhe para a câmera.');
 
-  // Sombra nos olhos
   Object.assign(M, checkEyeShadow(img, P));
-  if (M.eyeShadow < T.eyeShadowRatioMin)
-    R('sombra_olhos', 'Sombra nos olhos', 'Há sombra sobre os olhos (boné, franja ou luz vindo de cima). Deixe os olhos visíveis e use luz de frente, sem luz forte vindo do alto.');
-  else if (M.eyeAsym > T.eyeAsymMax)
-    R('luz_desigual', 'Iluminação desigual no rosto', 'Um lado do rosto está mais escuro que o outro. Fique de frente para a janela ou fonte de luz.');
-
-  // Cabelo na testa é permitido; reprova somente quando há evidência de olho coberto.
   Object.assign(M, checkHairOnFace(img, P, T));
-  if (M.eyeContrastRatio < T.eyeCoverRatioMax && M.eyeAsym > T.eyeCoverAsymMin)
-    R('cabelo_olhos', 'Um dos olhos está coberto', 'Um dos olhos parece estar escondido por cabelo ou sombra. Afaste o cabelo dos olhos e deixe os dois totalmente visíveis.');
+  const eyeCovered = M.eyeContrastRatio < T.eyeCoverRatioMax && M.eyeAsym > T.eyeCoverAsymMin
+    && M.eyeStrand > T.hairEyeAboveMax;
+  const eyeDetailLost = (M.eyeShadowR < T.eyeShadowRatioMin && M.eyeContrastR < T.eyeShadowContrastMin)
+    || (M.eyeShadowL < T.eyeShadowRatioMin && M.eyeContrastL < T.eyeShadowContrastMin);
+  if (eyeCovered) {
+    R('cabelo_olhos', 'Um dos olhos ficou encoberto', 'Afaste o cabelo dos olhos e confira se os dois aparecem nítidos na prévia.');
+  } else if (eyeDetailLost) {
+    R('sombra_olhos', 'Olhos pouco visíveis', 'Fique de frente para uma janela ou outra luz suave e tire a foto novamente na altura dos olhos.');
+  } else if (M.eyeShadow < T.eyeShadowRatioMin || M.eyeAsym > T.eyeAsymMax) {
+    warnings.push('Se quiser melhorar a iluminação, vire-se para uma janela. Os olhos estão visíveis e a foto pode ser usada.');
+  }
 
-  return { ok: reasons.length === 0, reasons, metrics: M, P };
+  return { ok: reasons.length === 0, reasons, warnings, metrics: M, P };
 }
 
 /* =====================================================================
@@ -534,26 +532,45 @@ function checkCropBackground(img, P, T) {
   const bg = checkBackground(img, P, T);
   const raw = bg.bgRaw || [];
   const plains = raw.filter(p => p.plain);
-  const out = { ok: false, why: 'plain', patches: bg.bgPatches };
-  if (!plains.length) return Object.assign(out, { why: raw.length && raw.every(p => p.dark) ? 'dark' : 'plain' });
-  // todas as partes lisas precisam ter praticamente a mesma cor (parede única)
-  const ref = plains[0].rgb;
+  const out = { ok: false, why: 'insufficient', patches: bg.bgPatches };
+  const bothSides = patches => patches.some(p => p.name.startsWith('L') || p.name === 'TL')
+    && patches.some(p => p.name.startsWith('R') || p.name === 'TR');
+  if (!plains.length) {
+    const darkWall = raw.filter(p => p.luma < T.bgLumaMin && p.std <= T.bgStdMax && p.range <= T.bgRangeMax);
+    const coloredWall = raw.filter(p => p.sat > T.bgSatMax && !p.dark && p.std <= T.bgStdMax);
+    if (bothSides(darkWall)) out.why = 'dark';
+    else if (bothSides(coloredWall)) out.why = 'color';
+    return out;
+  }
+  const ref = [0, 1, 2].map(channel => percentile(plains.map(p => p.rgb[channel]), 0.5));
   const chroma = c => { const l = luma(c[0], c[1], c[2]); return [c[0] - l, c[1] - l, c[2] - l]; };
   const cd = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
   const refC = chroma(ref);
-  if (plains.some(p => cd(chroma(p.rgb), refC) > T.cropBgColorDist)) return Object.assign(out, { why: 'color' });
+  const mismatches = plains.filter(p => cd(chroma(p.rgb), refC) > T.cropBgColorDist);
+  if (mismatches.length >= 2) return Object.assign(out, { why: 'color' });
   const near = (x, y) => { const j = (Math.min(img.h - 1, Math.max(0, Math.round(y))) * img.w + Math.min(img.w - 1, Math.max(0, Math.round(x)))) * 4;
     return Math.hypot(img.data[j] - ref[0], img.data[j + 1] - ref[1], img.data[j + 2] - ref[2]) <= T.cropBgNear; };
   const faceCx = (P[234].x + P[454].x) / 2, minGap = T.cropGapFrac * img.w;
+  const objects = [];
   for (const p of raw) {
     if (p.plain) continue;
     // anda do trecho em direção ao centro do rosto; se achar um vão de parede lisa, o trecho é objeto solto
-    const y = p.y + p.side / 2, x0 = p.x + p.side / 2, dir = faceCx >= x0 ? 1 : -1;
-    let run = 0, maxRun = 0;
-    for (let x = x0; dir > 0 ? x <= faceCx : x >= faceCx; x += dir) { if (near(x, y)) { run++; if (run > maxRun) maxRun = run; } else run = 0; }
-    (out.runs = out.runs || []).push(p.name + ':' + maxRun + '/' + Math.round(minGap));
-    if (maxRun >= minGap) return Object.assign(out, { why: 'object', bad: p.name });
+    const x0 = p.x + p.side / 2, dir = faceCx >= x0 ? 1 : -1;
+    const gaps = [0.25, 0.5, 0.75].map(fraction => {
+      const y = p.y + p.side * fraction;
+      let run = 0, maxRun = 0;
+      for (let x = x0; dir > 0 ? x <= faceCx : x >= faceCx; x += dir) {
+        run = near(x, y) ? run + 1 : 0;
+        maxRun = Math.max(run, maxRun);
+      }
+      return maxRun;
+    });
+    (out.runs = out.runs || []).push(p.name + ':' + gaps.join('/') + '≥' + Math.round(minGap));
+    if (gaps.filter(gap => gap >= minGap).length >= 2) objects.push(p.name);
   }
+  if (objects.length >= 2) return Object.assign(out, { why: 'object', bad: objects.join(', ') });
+  if (plains.length < 2) return out;
+  out.warning = objects.length === 1 || mismatches.length === 1;
   out.ok = true; return out;
 }
 
@@ -674,20 +691,85 @@ let landmarkerPromise = null;
 function loadLandmarker() {
   if (landmarkerPromise) return landmarkerPromise;
   const attempt = async (base, model) => {
-    const mod = await import(base + '/vision_bundle.mjs');
-    const fileset = await mod.FilesetResolver.forVisionTasks(base + '/wasm');
+    const directory = new URL(base + '/', document.baseURI);
+    const mod = await import(new URL('vision_bundle.mjs', directory).href);
+    const fileset = await mod.FilesetResolver.forVisionTasks(new URL('wasm', directory).href);
     return mod.FaceLandmarker.createFromOptions(fileset, {
-      baseOptions: { modelAssetPath: model, delegate: 'CPU' },
+      baseOptions: { modelAssetPath: new URL(model, document.baseURI).href, delegate: 'CPU' },
       runningMode: 'IMAGE', numFaces: 2, outputFaceBlendshapes: true,
       minFaceDetectionConfidence: 0.5, minFacePresenceConfidence: 0.5,
     });
   };
   landmarkerPromise = (async () => {
-    try { return await attempt(CONFIG.MP_LOCAL, CONFIG.MODEL_LOCAL); }
-    catch (e1) { console.warn('MediaPipe local indisponível, tentando CDN', e1);
-      return await attempt(CONFIG.MP_CDN, CONFIG.MODEL_CDN); }
-  })();
+    const localDetector = async () => {
+      try { return await attempt(CONFIG.MP_LOCAL, CONFIG.MODEL_LOCAL); }
+      catch (error) {
+        console.warn('MediaPipe local indisponível, tentando CDN', error);
+        return attempt(CONFIG.MP_CDN, CONFIG.MODEL_CDN);
+      }
+    };
+    try {
+      return await createPhotoWorkerDetector(localDetector);
+    } catch {
+      return localDetector();
+    }
+  })().catch(error => { landmarkerPromise = null; throw error; });
   return landmarkerPromise;
+}
+
+async function createPhotoWorkerDetector(loadFallback) {
+  if (typeof Worker !== 'function' || typeof OffscreenCanvas !== 'function' || typeof createImageBitmap !== 'function') {
+    return loadFallback();
+  }
+  const worker = new Worker(new URL('./foto-detector-worker.js?v=revisao-foto', import.meta.url));
+  const pending = new Map();
+  let serial = 0, failed = false, fallback;
+  const stop = error => {
+    failed = true;
+    worker.terminate();
+    for (const request of pending.values()) {
+      clearTimeout(request.timer);
+      request.reject(error);
+    }
+    pending.clear();
+  };
+  worker.addEventListener('error', event => {
+    event.preventDefault();
+    stop(new Error('Não foi possível iniciar a análise em segundo plano.'));
+  });
+  worker.addEventListener('message', ({ data }) => {
+    const request = pending.get(data.id);
+    if (!request) return;
+    if (data.error) {
+      stop(new Error(data.error));
+      return;
+    }
+    clearTimeout(request.timer);
+    pending.delete(data.id);
+    request.resolve(data.result);
+  });
+  const request = (message, transfer = []) => new Promise((resolve, reject) => {
+    if (failed) { reject(new Error('Análise em segundo plano indisponível.')); return; }
+    const id = ++serial;
+    const timer = setTimeout(() => stop(new Error('A análise em segundo plano demorou para responder.')), 12000);
+    pending.set(id, { resolve, reject, timer });
+    try { worker.postMessage({ ...message, id }, transfer); }
+    catch (error) { stop(error); }
+  });
+  await request({ base: new URL(CONFIG.MP_LOCAL, document.baseURI).href, model: new URL(CONFIG.MODEL_LOCAL, document.baseURI).href });
+  return {
+    async detect(canvas) {
+      try {
+        if (!failed) {
+          const bitmap = await createImageBitmap(canvas);
+          try { return await request({ bitmap }, [bitmap]); }
+          finally { bitmap.close(); }
+        }
+      } catch (error) { if (!failed) stop(error); }
+      if (!fallback) fallback = loadFallback().catch(error => { fallback = null; throw error; });
+      return (await fallback).detect(canvas);
+    }
+  };
 }
 
 async function readBitmap(file) {
@@ -710,14 +792,17 @@ async function readBitmap(file) {
     image.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Formato não reconhecido pelo navegador')); };
     image.src = url;
   });
-  try { return await decodeNative(file); }
-  catch { try { return await decodeImageElement(file); } catch {} }
+  const decode = async blob => {
+    try { return await decodeNative(blob); }
+    catch { return decodeImageElement(blob); }
+  };
+  try { return await decode(file); } catch {}
 
   const heif = /\.(heic|heif)$/i.test(file.name) || /^image\/(heic|heif|heic-sequence|heif-sequence)$/i.test(file.type);
   if (heif) {
     const convert = await loadImageDecoder('vendor/image-decoders/heic2any.min.js', 'heic2any');
     const result = await convert({ blob: file, toType: 'image/png' });
-    return decodeNative(Array.isArray(result) ? result[0] : result);
+    return decode(Array.isArray(result) ? result[0] : result);
   }
 
   const tiff = /\.(tif|tiff)$/i.test(file.name) || /^image\/tiff$/i.test(file.type);
@@ -751,7 +836,18 @@ function loadImageDecoder(src, globalName) {
   return imageDecoderLoads.get(src);
 }
 
-/** Analisa um arquivo. Retorna { ok, reasons, metrics, canvas? , jpeg? } */
+function makeAnalysisCanvas(bitmap) {
+  const scale = Math.min(1, CONFIG.ANALYSIS_MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+
+/** Caminho usado pelo painel de calibragem. */
 async function analyzeFile(file, detector) {
   if (file.size > CONFIG.MAX_FILE_MB * 1048576)
     return { ok: false, reasons: [{ code: 'grande', titulo: 'Arquivo muito grande', texto: `O arquivo passa de ${CONFIG.MAX_FILE_MB} MB. Envie uma foto menor.` }], metrics: {} };
@@ -760,32 +856,34 @@ async function analyzeFile(file, detector) {
   catch (error) { console.warn('Não foi possível decodificar a foto:', error);
     return { ok: false, reasons: [{ code: 'ilegivel', titulo: 'Não foi possível abrir a imagem', texto: 'O arquivo não contém uma foto válida ou usa um formato que este navegador não consegue ler. Tente outro arquivo de imagem.' }], metrics: {} }; }
 
+  try { return await analyzeBitmap(bmp, detector); }
+  finally { bmp.close?.(); }
+}
+
+async function analyzeBitmap(bmp, detector, exactCrop = false) {
   if (Math.min(bmp.width, bmp.height) < CONFIG.T.minSide)
     return { ok: false, reasons: [{ code: 'pequena', titulo: 'Imagem com resolução baixa', texto: `A foto tem ${bmp.width}×${bmp.height} px. Envie uma foto com pelo menos ${CONFIG.T.minSide} px de largura e altura para gerar 200×200 px sem ampliar.` }], metrics: { w: bmp.width, h: bmp.height } };
 
-  // imagem de análise (reduzida)
-  const k = Math.min(1, CONFIG.ANALYSIS_MAX_SIDE / Math.max(bmp.width, bmp.height));
-  const aw = Math.round(bmp.width * k), ah = Math.round(bmp.height * k);
-  const ac = document.createElement('canvas'); ac.width = aw; ac.height = ah;
-  const actx = ac.getContext('2d', { willReadFrequently: true }); actx.imageSmoothingQuality = 'high';
-  actx.drawImage(bmp, 0, 0, aw, ah);
-  const img = makeImg(actx.getImageData(0, 0, aw, ah));
-
+  const ac = makeAnalysisCanvas(bmp);
+  const aw = ac.width, ah = ac.height;
   const res = await detector.detect(ac);
   const faces = res.faceLandmarks || [];
 
   // Imagem de análise normalizada: rosto com ~320 px de largura, para que as medidas
   // (bordas, nitidez) não dependam da resolução da foto original.
-  let aimg = img, acan = ac;
+  let acan = ac;
   if (faces[0]) {
     const faceWpx = Math.abs(faces[0][454].x - faces[0][234].x) * aw;
     const s2 = clamp(320 / Math.max(1, faceWpx), 0.2, 1);   // só reduz; nunca amplia (ampliar suaviza e parece desfoque)
     const nw = Math.min(1600, Math.round(aw * s2)), nh = Math.round(ah * nw / aw);
-    const nc = document.createElement('canvas'); nc.width = nw; nc.height = nh;
-    const nctx = nc.getContext('2d', { willReadFrequently: true }); nctx.imageSmoothingQuality = 'high';
-    nctx.drawImage(bmp, 0, 0, nw, nh);
-    aimg = makeImg(nctx.getImageData(0, 0, nw, nh)); acan = nc;
+    if (nw < aw) {
+      const nc = document.createElement('canvas'); nc.width = nw; nc.height = nh;
+      const nctx = nc.getContext('2d', { willReadFrequently: true }); nctx.imageSmoothingQuality = 'high';
+      nctx.drawImage(bmp, 0, 0, nw, nh);
+      acan = nc;
+    }
   }
+  const aimg = makeImg(acan.getContext('2d').getImageData(0, 0, acan.width, acan.height));
   // A nitidez deve corresponder ao detalhe visível no retrato final. Reduzir
   // para uma largura facial fixa impede que a resolução altere os limites.
   let sharpImg = aimg;
@@ -807,7 +905,7 @@ async function analyzeFile(file, detector) {
   ev.analysisCanvas = acan; ev.faceLm = faces[0];
   if (!ev.ok) return ev;
 
-  const ext = headExtent(aimg, toPx(faces[0], aimg), ev.metrics.bgColor);
+  const ext = ev.metrics.bgReliable ? headExtent(aimg, toPx(faces[0], aimg), ev.metrics.bgColor) : null;
   if (ext) { ev.metrics.headTop = ext.topN; ev.metrics.headBottom = ext.botN; }
   const crop = findCropWindow(bmp, faces[0], ext);
   if (crop.tooTight) {
@@ -824,21 +922,28 @@ async function analyzeFile(file, detector) {
   }
   // O fundo também é conferido DENTRO do recorte final (é o que vai para o ponto): porta, quadro,
   // moldura ou parede de cor diferente que apareçam só na área recortada precisam reprovar.
+  const win = exactCrop ? { x0: 0, y0: 0, S: bmp.width } : crop.win;
   const cs = 240, cc = document.createElement('canvas'); cc.width = cc.height = cs;
   const cg = cc.getContext('2d', { willReadFrequently: true }); cg.imageSmoothingQuality = 'high';
-  cg.drawImage(bmp, crop.win.x0, crop.win.y0, crop.win.S, crop.win.S, 0, 0, cs, cs);
+  cg.drawImage(bmp, win.x0, win.y0, win.S, win.S, 0, 0, cs, cs);
   const cimg = makeImg(cg.getImageData(0, 0, cs, cs)), Pc = {};
-  for (const i of [152, 234, 454, 33, 263]) Pc[i] = { x: (faces[0][i].x * bmp.width - crop.win.x0) / crop.win.S * cs, y: (faces[0][i].y * bmp.height - crop.win.y0) / crop.win.S * cs };
+  for (const i of [152, 234, 454, 33, 263]) Pc[i] = { x: (faces[0][i].x * bmp.width - win.x0) / win.S * cs, y: (faces[0][i].y * bmp.height - win.y0) / win.S * cs };
   const bgc = checkCropBackground(cimg, Pc, CONFIG.T);
   ev.metrics.bgCropPatches = bgc.patches; ev.metrics.bgCropOk = bgc.ok; ev.metrics.bgCropWhy = bgc.why + ' ' + (bgc.runs || []).join(',');
   if (!bgc.ok) {
     ev.ok = false;
-    ev.reasons.push({ code: 'fundo', titulo: 'Fundo fora do padrão', texto: bgc.why === 'dark'
-      ? 'O fundo está escuro. Use uma parede branca ou de cor bem clara.'
-      : 'Aparece algo atrás de você na área da foto (porta, moldura, quadro, objeto, sombra ou parede de outra cor). Use uma parede lisa, clara e sem nada ao redor, e fique um pouco afastado dela.' });
+    const backgroundReasons = {
+      dark: ['Fundo escuro', 'Use uma parede branca ou clara e fique de frente para a luz.'],
+      color: ['Fundo com cores diferentes', 'Reposicione o recorte para enquadrar uma única parede clara.'],
+      object: ['Objeto atrás de você', 'Mude a posição da câmera para retirar portas, quadros ou móveis do recorte.'],
+      insufficient: ['Pouco fundo visível', 'Diminua o zoom para mostrar um pouco mais da parede clara ao redor da cabeça.']
+    };
+    const [titulo, texto] = backgroundReasons[bgc.why];
+    ev.reasons.push({ code: 'fundo', titulo, texto });
     return ev;
   }
-  ev.canvas = (await cropTo200(bmp, faces[0], ev.metrics.bgColor, ext, crop.win)).canvas;
+  if (bgc.warning) ev.warnings.push('Se for tirar outra foto, mantenha o fundo uniforme em toda a moldura.');
+  ev.canvas = (await cropTo200(bmp, faces[0], ev.metrics.bgColor, ext, win)).canvas;
   return ev;
 }
 
@@ -1066,7 +1171,12 @@ function wizardCurrentValid() {
   const checks = { fNome: v.okNome, fTem: v.okTem, fMat: v.okMat, fCpf: v.okCpf, fEmail: v.okEmail, fSec: v.okSec, fConsent: v.okCons };
   if (wizardStep === 'photo') {
     if (state.ok && state.jpeg) return true;
-    if (!state.busy) showResult('bad', '<h3><i class="fas fa-exclamation-circle"></i> Escolha uma foto aprovada</h3><p>Selecione ou tire uma foto para continuar.</p>');
+    if (!state.busy && photoSelection) {
+      $('photoCheck').scrollIntoView({ block: 'nearest' });
+      $('photoCheck').focus({ preventScroll: true });
+    } else if (!state.busy) {
+      showResult('bad', '<h3>Escolha ou tire uma foto</h3><p>Depois, confira o recorte para continuar.</p>');
+    }
     return false;
   }
   const valid = checks[wizardStep];
@@ -1261,93 +1371,354 @@ function showResult(kind, html) {
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 function clearPhoto() {
+  photoRevision++;
+  photoSelection?.source.close?.();
+  photoSelection = null;
+  state.busy = false;
   state.jpeg = null; state.ok = false;
-  $('result').className = 'result'; $('previewBox').classList.remove('show'); $('file').value = '';
+  $('result').className = 'result';
+  $('previewBox').classList.remove('show');
+  $('photoEditor').open = false;
+  $('file').value = '';
+  $('fileCam').value = '';
+  $('photoCheck').disabled = false;
+  $('photoCheck').textContent = 'Conferir foto';
   refreshSend();
+}
+
+let photoRevision = 0;
+let photoSelection = null;
+let photoSending = false;
+let repeatedPhotoRejection = { code: '', count: 0 };
+
+function drawCrop(bitmap, win, canvas) {
+  const context = canvas.getContext('2d', { colorSpace: 'srgb' });
+  context.fillStyle = '#fff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(bitmap, win.x0, win.y0, win.S, win.S, 0, 0, canvas.width, canvas.height);
+}
+
+function photoCropWindow(bitmap) {
+  const base = Math.min(bitmap.width, bitmap.height);
+  const side = Math.max(CONFIG.OUT_SIZE, Math.round(base * 100 / Number($('photoZoom').value)));
+  return {
+    S: side,
+    x0: Math.round((bitmap.width - side) * Number($('photoX').value) / 1000),
+    y0: Math.round((bitmap.height - side) * Number($('photoY').value) / 1000)
+  };
+}
+
+function showEditablePhoto() {
+  drawCrop(photoSelection.bitmap, photoCropWindow(photoSelection.bitmap), $('previewCanvas'));
+  $('photoPreviewStatus').textContent = 'Recorte da foto de cadastro · 200 × 200 px';
+  $('previewBox').classList.add('show');
+}
+
+function applyPhotoCrop(win) {
+  const { bitmap } = photoSelection;
+  const base = Math.min(bitmap.width, bitmap.height);
+  const zoom = $('photoZoom');
+  zoom.max = Math.min(300, Math.floor(base * 100 / CONFIG.OUT_SIZE));
+  zoom.value = Math.round(base * 100 / (win?.S ?? base));
+  const { S } = photoCropWindow(bitmap);
+  $('photoX').value = win && bitmap.width > S ? Math.round(1000 * win.x0 / (bitmap.width - S)) : 500;
+  $('photoY').value = win && bitmap.height > S ? Math.round(1000 * win.y0 / (bitmap.height - S)) : 500;
+  showEditablePhoto();
+}
+
+function resetPhotoCheck() {
+  photoRevision++;
+  state.busy = false;
+  state.ok = false;
+  state.jpeg = null;
+  $('result').className = 'result';
+  $('photoCheck').disabled = false;
+  $('photoCheck').textContent = 'Conferir foto';
+  refreshSend();
+}
+
+async function suggestPhotoCrop(selection, revision) {
+  try {
+    const detector = state.detector || await loadLandmarker();
+    state.detector = detector;
+    if (revision !== photoRevision) return;
+    const canvas = makeAnalysisCanvas(selection.source);
+    const { faceLandmarks = [] } = await detector.detect(canvas);
+    if (faceLandmarks.length !== 1 || revision !== photoRevision) return;
+    const img = makeImg(canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height));
+    const points = toPx(faceLandmarks[0], img);
+    const bg = checkBackground(img, points, CONFIG.T);
+    const extent = bg.bgReliable ? headExtent(img, points, bg.bgColor) : null;
+    const crop = findCropWindow(selection.source, faceLandmarks[0], extent);
+    if (crop.win) {
+      selection.suggested = crop.win;
+      applyPhotoCrop(crop.win);
+    }
+  } catch {
+    // O recorte central e os ajustes manuais já estão disponíveis.
+  }
+}
+
+function usePhotoBitmap(bitmap, name, suggest = true) {
+  if (Math.min(bitmap.width, bitmap.height) < CONFIG.T.minSide) {
+    bitmap.close?.();
+    showResult('bad', '<h3>Foto pequena demais</h3><p>Escolha uma imagem com pelo menos 200 × 200 px para evitar perda de qualidade.</p>');
+    return;
+  }
+  const scale = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
+  if (Math.min(bitmap.width, bitmap.height) * scale < CONFIG.OUT_SIZE) {
+    bitmap.close?.();
+    showResult('bad', '<h3>Foto muito estreita</h3><p>Escolha um retrato que mostre a cabeça e os ombros ou tire uma nova foto.</p>');
+    return;
+  }
+  if (scale < 1) {
+    const resized = document.createElement('canvas');
+    resized.width = Math.round(bitmap.width * scale);
+    resized.height = Math.round(bitmap.height * scale);
+    const context = resized.getContext('2d');
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(bitmap, 0, 0, resized.width, resized.height);
+    bitmap.close?.();
+    bitmap = resized;
+  }
+  photoSelection = { source: bitmap, bitmap, name, rotation: 0 };
+  $('result').className = 'result';
+  applyPhotoCrop();
+  const editingStep = !photoTipsMobile.matches || wizardStep === 'photo';
+  if (editingStep) {
+    $('previewBox').scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    $('photoCheck').focus({ preventScroll: true });
+  }
+  if (suggest) void suggestPhotoCrop(photoSelection, photoRevision);
 }
 
 async function handleFile(file) {
-  if (!file) return;
+  if (!file || photoSending) return;
   clearPhoto();
-  if (!state.detector) {
-    showResult('work', '<h3><i class="fas fa-circle-notch fa-spin"></i> Aguarde…</h3><p>O verificador ainda está carregando.</p>');
-    try { state.detector = await loadLandmarker(); } catch (e) { return fatalDetector(e); }
-    $('modelStatus').style.display = 'none';
-  }
-  showResult('work', '<h3><i class="fas fa-circle-notch fa-spin"></i> Conferindo sua foto…</h3>');
-  state.busy = true;
-  let ev;
-  try { ev = await analyzeFile(file, state.detector); }
-  catch (e) { console.error(e); state.busy = false;
-    return showResult('bad', '<h3><i class="fas fa-exclamation-triangle"></i> Não foi possível analisar</h3><p>Tente novamente com outra foto. Se o problema continuar, avise a equipe do Ponto Eletrônico.</p>'); }
-  state.busy = false;
-  if (DEBUG) debugShow(ev, file.name);
-
-  if (!ev.ok) {
-    const items = ev.reasons.map(r => `<li><b>${esc(r.titulo)}</b>${esc(r.texto)}</li>`).join('');
-    showResult('bad', `<h3><i class="fas fa-times-circle"></i> Foto não aprovada</h3><p>Corrija o que está abaixo e envie outra foto:</p><ul>${items}</ul>`);
+  const revision = photoRevision;
+  if (file.size > CONFIG.MAX_FILE_MB * 1048576) {
+    showResult('bad', `<h3>Arquivo muito grande</h3><p>Escolha uma foto de até ${CONFIG.MAX_FILE_MB} MB.</p>`);
     return;
   }
-  let blob;
-  try { blob = await canvasToJpeg(ev.canvas); }
-  catch (error) { console.error(error);
-    return showResult('bad', '<h3><i class="fas fa-exclamation-triangle"></i> Não foi possível converter</h3><p>Tente novamente com outra foto.</p>'); }
-  state.jpeg = blob; state.ok = true;
-  const pc = $('previewCanvas').getContext('2d'); pc.clearRect(0, 0, 200, 200); pc.drawImage(ev.canvas, 0, 0);
-  $('previewBox').classList.add('show');
-  showResult('ok', '<h3><i class="fas fa-check-circle"></i> Foto aprovada</h3><p>Sua foto está dentro do padrão e já foi ajustada para 200 × 200 px. Preencha os dados, autorize e clique em enviar.</p>');
+  showResult('work', '<h3>Abrindo foto…</h3>');
+  const started = performance.now();
+  try {
+    const bitmap = await readBitmap(file);
+    if (revision !== photoRevision) { bitmap.close?.(); return; }
+    usePhotoBitmap(bitmap, file.name);
+  } catch (error) {
+    console.warn('Não foi possível abrir a imagem:', error);
+    if (revision === photoRevision) showResult('bad', '<h3>Não foi possível abrir este arquivo</h3><p>Escolha outro arquivo JPG ou PNG da galeria, ou tire uma foto pelo formulário.</p>');
+  } finally {
+    if (DEBUG) performance.measure('foto: abertura', { start: started });
+  }
+}
+
+function reportPhotoRejection(ev) {
+  const [reason, ...others] = ev.reasons;
+  const count = repeatedPhotoRejection.code === reason.code ? repeatedPhotoRejection.count + 1 : 1;
+  repeatedPhotoRejection = { code: reason.code, count };
+  const adjustments = {
+    corte: 'Abra Ajustar recorte e diminua o zoom ou reposicione a foto. Se parte da cabeça já estiver fora da imagem original, tire outra foto.',
+    descentralizado: 'Abra Ajustar recorte e mova a foto até o rosto ficar no centro.',
+    longe: 'Aumente o zoom até o rosto ocupar a moldura, mantendo a cabeça e os ombros visíveis.',
+    perto: 'Diminua o zoom para mostrar a cabeça inteira e os ombros.'
+  };
+  const details = others.length ? `<details><summary>Outros pontos para conferir</summary><ul>${others.map(item => `<li><strong>${esc(item.titulo)}</strong> ${esc(item.texto)}</li>`).join('')}</ul></details>` : '';
+  const help = count >= 3 ? '<p><a href="faq.html" target="_blank" rel="noopener">Ainda com dificuldade? Abra a Central de Ajuda</a></p>' : '';
+  showResult('bad', `<h3>${esc(reason.titulo)}</h3><p>${esc(adjustments[reason.code] || reason.texto)}</p>${details}${help}`);
+  if (adjustments[reason.code]) $('photoEditor').open = true;
+}
+
+for (const id of ['photoZoom', 'photoX', 'photoY']) {
+  $(id).addEventListener('input', () => {
+    if (!photoSelection || photoSending) return;
+    resetPhotoCheck();
+    showEditablePhoto();
+  });
+}
+$('photoRotate').addEventListener('click', () => {
+  if (!photoSelection || photoSending) return;
+  resetPhotoCheck();
+  const { source } = photoSelection;
+  photoSelection.rotation = (photoSelection.rotation + 1) % 4;
+  const turns = photoSelection.rotation;
+  if (turns === 0) {
+    photoSelection.bitmap = source;
+  } else {
+    const canvas = document.createElement('canvas');
+    canvas.width = turns % 2 ? source.height : source.width;
+    canvas.height = turns % 2 ? source.width : source.height;
+    const ctx = canvas.getContext('2d');
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate(turns * Math.PI / 2);
+    ctx.drawImage(source, -source.width / 2, -source.height / 2);
+    photoSelection.bitmap = canvas;
+  }
+  applyPhotoCrop();
+});
+$('photoRestore').addEventListener('click', () => {
+  if (!photoSelection || photoSending) return;
+  resetPhotoCheck();
+  photoSelection.rotation = 0;
+  photoSelection.bitmap = photoSelection.source;
+  applyPhotoCrop(photoSelection.suggested);
+});
+$('photoCheck').addEventListener('click', async () => {
+  if (!photoSelection || state.busy) return;
+  const revision = ++photoRevision;
+  const selection = photoSelection;
+  const win = photoCropWindow(selection.bitmap);
+  const square = document.createElement('canvas');
+  square.width = square.height = Math.min(win.S, CONFIG.ANALYSIS_MAX_SIDE);
+  drawCrop(selection.bitmap, win, square);
+  state.busy = true;
+  const started = performance.now();
   refreshSend();
-}
-function fatalDetector(e) {
-  console.error(e);
-  $('modelStatus').innerHTML = '<i class="fas fa-exclamation-triangle"></i> Não foi possível carregar o verificador de fotos.';
-  showResult('bad', '<h3><i class="fas fa-exclamation-triangle"></i> Verificador indisponível</h3><p>Verifique sua conexão com a internet e recarregue a página. Se continuar, avise a equipe do Ponto Eletrônico.</p>');
-}
+  $('photoCheck').disabled = true;
+  $('photoCheck').textContent = 'Conferindo…';
+  showResult('work', '<h3>Conferindo a qualidade da foto…</h3><p>Você pode ajustar o recorte ou escolher outra foto a qualquer momento.</p>');
+  try {
+    // Permite que o estado “Conferindo” apareça antes do fallback síncrono.
+    await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+    const detector = state.detector || await loadLandmarker();
+    state.detector = detector;
+    if (revision !== photoRevision) return;
+    $('modelStatus').style.display = 'none';
+    const result = await analyzeBitmap(square, detector, true);
+    if (revision !== photoRevision) return;
+    if (DEBUG) debugShow(result, selection.name);
+    if (!result.ok) { reportPhotoRejection(result); return; }
+    const jpeg = await canvasToJpeg(result.canvas);
+    const encoded = await readBitmap(jpeg);
+    try {
+      if (revision !== photoRevision) return;
+      drawCrop(encoded, { x0: 0, y0: 0, S: CONFIG.OUT_SIZE }, $('previewCanvas'));
+    } finally { encoded.close?.(); }
+    state.jpeg = jpeg;
+    state.ok = true;
+    repeatedPhotoRejection = { code: '', count: 0 };
+    $('photoPreviewStatus').textContent = 'Prévia do JPEG que será enviado · 200 × 200 px';
+    const warning = result.warnings.length ? `<p>${esc(result.warnings[0])}</p>` : '';
+    showResult('ok', `<h3>Foto pronta para envio</h3><p>${photoTipsMobile.matches ? 'Toque em Continuar para autorizar o envio.' : 'Confira seus dados, autorize e envie a foto.'}</p>${warning}`);
+  } catch (error) {
+    console.error(error);
+    if (revision === photoRevision) showResult('bad', '<h3>Não foi possível conferir a foto</h3><p>O recorte foi preservado. Toque em Conferir foto para tentar novamente.</p>');
+  } finally {
+    if (DEBUG) performance.measure('foto: conferência', { start: started });
+    if (revision === photoRevision) {
+      state.busy = false;
+      refreshSend();
+      $('photoCheck').disabled = state.ok;
+      $('photoCheck').textContent = state.ok ? 'Foto conferida' : 'Conferir foto';
+    }
+  }
+});
 
 /* ---- Tirar foto na hora ---- */
-let camStream = null, camBusy = false;
-function stopCam() { camStream?.getTracks().forEach(t => t.stop()); camStream = null; $('camVideo').srcObject = null; $('camModal').hidden = true; $('camCount').textContent = ''; camBusy = false; $('camShot').disabled = false; $('btnCam').focus(); }
-async function openCam() {
-  try {
-    camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
-  } catch (e) {
-    console.warn(e);
-    showResult('bad', '<h3><i class="fas fa-video-slash"></i> Não foi possível abrir a câmera</h3><p>Permita o acesso à câmera no navegador ou escolha uma foto já tirada.</p>');
-    return;
-  }
-  const v = $('camVideo'); v.srcObject = camStream; $('camModal').hidden = false;
-  try { await v.play(); } catch {}
-  if (v.videoWidth) $('camView').style.aspectRatio = v.videoWidth + ' / ' + v.videoHeight;
-  $('camShot').focus();
-}
-$('btnCam').addEventListener('click', () => {
-  const touch = matchMedia('(pointer: coarse)').matches;
-  // no celular, a câmera nativa dá melhor qualidade e foco; no computador usa a webcam
-  if (touch || !navigator.mediaDevices?.getUserMedia) { $('fileCam').click(); return; }
-  openCam();
-});
-$('fileCam').addEventListener('change', e => handleFile(e.target.files[0]));
-$('camCancel').addEventListener('click', stopCam);
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('camModal').hidden) stopCam(); });
-$('camShot').addEventListener('click', async () => {
-  if (camBusy) return; camBusy = true; $('camShot').disabled = true;
-  for (let n = 3; n >= 1; n--) { $('camCount').textContent = n; await new Promise(r => setTimeout(r, 1000)); }
+let camStream = null, camBusy = false, cameraRevision = 0, cameraTimer;
+function stopCam(restoreFocus = true) {
+  cameraRevision++;
+  clearInterval(cameraTimer);
+  camStream?.getTracks().forEach(track => track.stop());
+  camStream = null;
+  $('camVideo').srcObject = null;
+  $('camModal').hidden = true;
   $('camCount').textContent = '';
-  const v = $('camVideo'), c = document.createElement('canvas');
-  c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0);   // sem espelhar
-  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.98));
-  stopCam();
-  handleFile(new File([blob], 'camera.jpg', { type: 'image/jpeg' }));
+  $('camShot').disabled = true;
+  camBusy = false;
+  if (restoreFocus) $('btnCam').focus({ preventScroll: true });
+}
+async function openCam() {
+  if (photoSending || !$('camModal').hidden) return;
+  const revision = ++cameraRevision;
+  $('camModal').hidden = false;
+  $('camShot').disabled = true;
+  $('cameraStatus').textContent = 'Abrindo a câmera…';
+  $('camCancel').focus({ preventScroll: true });
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Câmera no navegador indisponível.');
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false
+    });
+    if (revision !== cameraRevision) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    camStream = stream;
+    const video = $('camVideo');
+    video.srcObject = stream;
+    await video.play();
+    if (revision !== cameraRevision) return;
+    if (!video.videoWidth) throw new Error('Câmera sem imagem.');
+    $('cameraStatus').textContent = 'Posicione a cabeça e os ombros na moldura e capture quando estiver pronto.';
+    $('camShot').disabled = false;
+    $('camShot').focus({ preventScroll: true });
+  } catch (error) {
+    if (revision !== cameraRevision) return;
+    console.warn(error);
+    stopCam();
+    $('cameraFallback').hidden = false;
+    $('cameraFallback').focus();
+    const message = error.name === 'NotAllowedError'
+      ? 'O navegador não recebeu permissão. Use a câmera do aparelho ou escolha da galeria.'
+      : 'A câmera do navegador está indisponível. Use a câmera do aparelho ou escolha da galeria.';
+    showResult('bad', `<h3>Escolha outra forma de tirar a foto</h3><p>${esc(message)}</p>`);
+  }
+}
+$('btnCam').addEventListener('click', openCam);
+$('cameraFallback').addEventListener('click', () => $('fileCam').click());
+$('cameraNative').addEventListener('click', () => { stopCam(false); $('fileCam').click(); });
+$('fileCam').addEventListener('change', e => handleFile(e.target.files[0]));
+$('camCancel').addEventListener('click', () => stopCam());
+window.addEventListener('pagehide', () => { if (!$('camModal').hidden) stopCam(false); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && !$('camModal').hidden) stopCam(false); });
+document.addEventListener('keydown', event => {
+  if ($('camModal').hidden) return;
+  if (event.key === 'Escape') { stopCam(); return; }
+  if (event.key !== 'Tab') return;
+  const first = $('cameraTimer'), last = $('camCancel');
+  const edge = event.shiftKey ? first : last;
+  if (document.activeElement === edge) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
+});
+function captureCameraPhoto() {
+  const video = $('camVideo');
+  const size = Math.min(video.videoWidth, video.videoHeight);
+  if (!camStream || !size) { stopCam(); $('cameraFallback').hidden = false; return; }
+  const canvas = document.createElement('canvas');
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvas.getContext('2d').drawImage(video, 0, 0);
+  stopCam(false);
+  clearPhoto();
+  usePhotoBitmap(canvas, 'camera', false);
+}
+$('camShot').addEventListener('click', () => {
+  if (camBusy || !camStream) return;
+  if (!$('cameraTimer').checked) { captureCameraPhoto(); return; }
+  camBusy = true;
+  $('camShot').disabled = true;
+  let remaining = 3;
+  $('camCount').textContent = String(remaining);
+  cameraTimer = setInterval(() => {
+    remaining--;
+    if (remaining) $('camCount').textContent = String(remaining);
+    else captureCameraPhoto();
+  }, 1000);
 });
 
 const drop = $('drop');
-drop.addEventListener('click', () => $('file').click());
-drop.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('file').click(); } });
+drop.addEventListener('click', event => { if (!photoSending && event.target !== $('file')) $('file').click(); });
+drop.addEventListener('keydown', e => { if (!photoSending && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); $('file').click(); } });
 ['dragenter', 'dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('dragover'); }));
 ['dragleave', 'drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('dragover'); }));
 drop.addEventListener('drop', e => handleFile(e.dataTransfer.files[0]));
 $('file').addEventListener('change', e => handleFile(e.target.files[0]));
-$('reset').addEventListener('click', () => { clearPhoto(); $('sendMsg').className = 'result'; });
+$('reset').addEventListener('click', () => { if (!photoSending) { clearPhoto(); $('sendMsg').className = 'result'; } });
 $('again').addEventListener('click', () => { $('doneArea').classList.remove('show'); $('formArea').style.display = ''; clearPhoto(); $('consent').checked = false; wizardStep = 'fNome'; wizardRender(); refreshSend(); scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); });
 
 $('send').addEventListener('click', async () => {
@@ -1383,7 +1754,7 @@ $('send').addEventListener('click', async () => {
     sm.className = 'result show work'; sm.innerHTML = '<p><b>Modo teste:</b> o destino de envio ainda não foi configurado, então a foto foi baixada no seu aparelho como <b>' + esc(v.semMat ? v.cpf : v.mat) + '.jpg</b>.</p>';
     return;
   }
-  state.busy = true; refreshSend();
+  photoSending = true; state.busy = true; refreshSend();
   sm.className = 'result show work'; sm.innerHTML = '<h3><i class="fas fa-circle-notch fa-spin"></i> Enviando…</h3>';
   try {
     const payload = { token: CONFIG.TOKEN, registro_id: crypto.randomUUID(), nome: v.nome, matricula: v.semMat ? '' : v.mat, segunda_matricula: v.mat2, sem_matricula: v.semMat, cpf: v.cpf, email: v.email, secretaria: $('secretaria').value,
@@ -1400,11 +1771,20 @@ $('send').addEventListener('click', async () => {
     sm.className = 'result show bad';
     const motivo = e instanceof Error ? e.message : 'Ocorreu uma falha inesperada. Avise a equipe do Ponto Eletrônico.';
     sm.innerHTML = '<h3><i class="fas fa-times-circle"></i> Não foi possível concluir o envio</h3><p>' + esc(motivo) + '</p>';
-  } finally { state.busy = false; refreshSend(); }
+  } finally { photoSending = false; state.busy = false; refreshSend(); }
 });
 
-/* Pré-carrega o modelo assim que a página abre */
-loadLandmarker().then(d => { state.detector = d; $('modelStatus').style.display = 'none'; }).catch(e => fatalDetector(e));
+function warmUpPhotoDetector() {
+  loadLandmarker().then(detector => {
+    state.detector = detector;
+    $('modelStatus').style.display = 'none';
+  }).catch(() => {
+    $('modelStatus').textContent = 'O verificador tentará carregar quando você conferir a foto.';
+  });
+}
+
+if (typeof requestIdleCallback === 'function') requestIdleCallback(warmUpPhotoDetector, { timeout: 1500 });
+else setTimeout(warmUpPhotoDetector, 0);
 
 /* =====================================================================
    MODO CALIBRAGEM (?debug=1)
