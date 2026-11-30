@@ -28,45 +28,6 @@
   background: transparent;
 }
 #mobilePhotoTips .side-head { display: none; }
-.photo-guide {
-  display: grid;
-  grid-template-columns: clamp(72px, 18vw, 114px) 1fr;
-  align-items: center;
-  gap: var(--sp-3);
-  margin-bottom: var(--sp-4);
-}
-.photo-guide svg { width: 100%; color: var(--accent); }
-.photo-guide ol { display: grid; gap: 6px; margin: 0; padding-inline-start: 1.25em; color: var(--text-secondary); font-size: var(--text-sm); }
-.photo-guide strong { color: var(--text-primary); }
-#photoFormCard .preview-box.show {
-  display: grid;
-  justify-items: center;
-  gap: var(--sp-3);
-  padding: var(--sp-4);
-  border: 1px solid var(--border-mid);
-  border-radius: var(--radius-xl);
-  background: var(--surface-2);
-}
-#photoFormCard .preview-box h3 { margin: 0; font-size: var(--text-lg); }
-#photoFormCard .preview-box canvas { display: block; width: min(200px, 100%); height: auto; aspect-ratio: 1; }
-#photoFormCard .preview-box small { margin: 0; }
-.photo-editor { width: min(100%, 360px); text-align: left; }
-.photo-editor summary { min-height: 44px; padding: 11px 10px; color: var(--accent); cursor: pointer; font-weight: 600; }
-.photo-editor-controls { display: grid; gap: var(--sp-3); padding: 0 10px var(--sp-2); }
-.photo-editor-controls label { display: grid; color: var(--text-secondary); font-size: var(--text-sm); }
-.photo-editor-controls input { width: 100%; min-height: 34px; accent-color: var(--accent); }
-.photo-editor-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
-#photoCheck { width: min(100%, 360px); justify-content: center; }
-#result details { margin-block-start: var(--sp-3); }
-#result summary { cursor: pointer; }
-.cam-box #camView { width: min(100%, 55vh, 440px); width: min(100%, 55dvh, 440px); aspect-ratio: 1; margin-inline: auto; }
-.cam-box #camVideo { transform: none; }
-.cam-frame-guide { position: absolute; inset: 0; width: 100%; height: 100%; color: #fff; filter: drop-shadow(0 1px 3px #000); pointer-events: none; }
-.cam-timer { display: flex; align-items: center; justify-content: center; gap: var(--sp-2); min-height: 44px; color: var(--text-secondary); font-size: var(--text-sm); }
-@media (max-width: 640px) {
-  .cam-box .actions { flex-direction: column; gap: var(--sp-2); }
-  .cam-box .actions .btn { width: 100%; justify-content: center; }
-}
 #photoScrollHint { display: none; }
 @media (max-width: 640px) {
   #photoScrollHint:not([hidden]) {

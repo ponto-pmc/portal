@@ -6,7 +6,7 @@
   <title>Envio de Foto</title>
   <link rel="icon" type="image/png" href="https://i.ibb.co/fVRw238j/Ponto-removebg-preview.png" />
   <link rel="stylesheet" href="foto.css" />
-  <link rel="stylesheet" href="foto-form.css?v=revisao-foto" />
+  <link rel="stylesheet" href="foto-form.css?v=seta-foto" />
   <link rel="stylesheet" href="feedback.css" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=DM+Mono:wght@300;400;500&family=Instrument+Serif:ital@0;1&display=swap" />
@@ -144,38 +144,24 @@
             <div id="photoCaptureActions">
               <div class="drop" id="drop" tabindex="0" role="button" aria-label="Selecionar foto">
                 <i class="fas fa-cloud-upload-alt"></i>
-                <strong>Escolher da galeria</strong>
+                <strong>Toque para escolher ou arraste a foto</strong>
                 <span>JPG, PNG, HEIC, TIFF e outros formatos de imagem · saída em JPG</span>
                 <input type="file" id="file" accept="image/*,.heic,.heif,.tif,.tiff,.jfif,.jpe" hidden />
               </div>
               <div class="cam-row" id="camRow">
                 <span>ou</span>
-                <button class="btn btn-outline" id="btnCam" type="button"><i class="fas fa-camera" aria-hidden="true"></i> Tirar foto</button>
-                <button class="btn btn-ghost" id="cameraFallback" type="button" hidden>Usar câmera do aparelho</button>
+                <button class="btn btn-outline" id="btnCam" type="button"><i class="fas fa-camera"></i> Tirar foto agora</button>
                 <input type="file" id="fileCam" accept="image/*,.heic,.heif,.tif,.tiff,.jfif,.jpe" capture="user" hidden />
               </div>
             </div>
             <div class="loading-model" id="modelStatus" role="status" aria-live="polite"><i class="fas fa-circle-notch fa-spin" aria-hidden="true"></i> Preparando o verificador de fotos…</div>
 
-            <div class="preview-box" id="previewBox">
-              <h3>Confira o recorte</h3>
-              <canvas id="previewCanvas" width="200" height="200" role="img" aria-label="Prévia quadrada da foto de cadastro"></canvas>
-              <small id="photoPreviewStatus">Recorte da foto de cadastro · 200 × 200 px</small>
-              <details class="photo-editor" id="photoEditor">
-                <summary>Ajustar recorte</summary>
-                <div class="photo-editor-controls">
-                  <label for="photoZoom">Zoom <input id="photoZoom" type="range" min="100" max="250" value="100"></label>
-                  <label for="photoX">Posição horizontal <input id="photoX" type="range" min="0" max="1000" value="500"></label>
-                  <label for="photoY">Posição vertical <input id="photoY" type="range" min="0" max="1000" value="500"></label>
-                  <div class="photo-editor-buttons">
-                    <button class="btn btn-outline" id="photoRotate" type="button">Girar 90°</button>
-                    <button class="btn btn-ghost" id="photoRestore" type="button">Restaurar recorte</button>
-                  </div>
-                </div>
-              </details>
-              <button class="btn btn-primary" id="photoCheck" type="button">Conferir foto</button>
-            </div>
             <div class="result" id="result" role="status" aria-live="polite"></div>
+
+            <div class="preview-box" id="previewBox">
+              <canvas id="previewCanvas" width="200" height="200" role="img" aria-label="Prévia da foto selecionada"></canvas>
+              <small>Foto como será enviada (200 × 200 px)</small>
+            </div>
 
             <div class="field" style="margin-top:var(--sp-6)" id="fConsent">
               <label class="check">
@@ -203,21 +189,11 @@
           <div id="photoTipsContainer">
             <div class="side-card" id="photoCaptureTips">
               <div class="side-head"><span class="ico-box"><i class="fas fa-lightbulb"></i></span><h3>Como tirar a foto</h3></div>
-              <div class="photo-guide">
-                <svg viewBox="0 0 120 120" aria-hidden="true" focusable="false">
-                  <rect x="8" y="8" width="104" height="104" rx="12" fill="var(--surface)" stroke="currentColor" stroke-width="2"/>
-                  <path d="M20 52h80" stroke="currentColor" stroke-dasharray="3 4" opacity=".35"/>
-                  <path d="M27 100c3-17 16-25 33-25s30 8 33 25M39 51c0-17 8-27 21-27s21 10 21 27-9 25-21 25-21-9-21-25Z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
-                  <path d="M50 51h3m14 0h3m-15 11h10" stroke="currentColor" stroke-linecap="round" stroke-width="2"/>
-                </svg>
-                <ol>
-                  <li><strong>Fundo.</strong> Parede clara e lisa.</li>
-                  <li><strong>Luz.</strong> Fique de frente para uma janela.</li>
-                  <li><strong>Enquadramento.</strong> Mostre a cabeça e os ombros.</li>
-                  <li><strong>Expressão.</strong> Olhe de frente, com os olhos abertos e o rosto relaxado.</li>
-                </ol>
-              </div>
               <ul class="tips">
+                <li><i class="fas fa-check"></i> <span>Fundo <b>liso e claro</b> (parede branca ou clara), sem quadros, móveis ou outras pessoas.</span></li>
+                <li><i class="fas fa-check"></i> <span>Rosto de frente, olhando para a câmera, <b>olhos abertos</b> e expressão neutra.</span></li>
+                <li><i class="fas fa-check"></i> <span>Luz <b>de frente e uniforme</b>, de preferência de uma janela. Sem sombra no rosto ou nos olhos.</span></li>
+                <li><i class="fas fa-check"></i> <span>Enquadre da cabeça até os ombros, com um pouco de espaço ao redor.</span></li>
                 <li class="no"><i class="fas fa-times"></i> <span><b>Sem óculos</b> (nem de grau), boné, chapéu ou máscara.</span></li>
                 <li class="no"><i class="fas fa-times"></i> <span>Sem flash e sem brilho ou reflexo de luz nos olhos.</span></li>
                 <li class="no"><i class="fas fa-times"></i> <span>Sem filtros, edições ou foto de foto.</span></li>
@@ -356,23 +332,19 @@
   <div class="cam-box">
     <div class="cam-view" id="camView">
       <video id="camVideo" playsinline muted autoplay aria-hidden="true"></video>
-      <svg class="cam-frame-guide" viewBox="0 0 100 100" aria-hidden="true" focusable="false">
-        <path d="M4 18V4h14m64 0h14v14m0 64v14H82m-64 0H4V82M22 90c3-13 15-20 28-20s25 7 28 20M31 46c0-15 7-26 19-26s19 11 19 26-8 24-19 24-19-9-19-24Z" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1"/>
-      </svg>
-      <div class="cam-count" id="camCount" aria-live="polite"></div>
+      <div class="cam-oval"></div>
+      <div class="cam-count" id="camCount"></div>
     </div>
-    <p class="cam-tip" id="cameraStatus" role="status">Aguarde enquanto abrimos a câmera.</p>
-    <label class="cam-timer"><input id="cameraTimer" type="checkbox"> Temporizador de 3 segundos</label>
+    <p class="cam-tip">Fundo claro e liso, luz de frente, rosto dentro do contorno, olhando para a câmera e sem óculos.</p>
     <div class="actions" style="justify-content:center">
-      <button class="btn btn-primary btn-lg" id="camShot" type="button" disabled><i class="fas fa-camera" aria-hidden="true"></i> Capturar</button>
-      <button class="btn btn-ghost" id="cameraNative" type="button">Usar câmera do aparelho</button>
+      <button class="btn btn-primary btn-lg" id="camShot" type="button"><i class="fas fa-camera"></i> Tirar foto (3 s)</button>
       <button class="btn btn-ghost" id="camCancel" type="button">Cancelar</button>
     </div>
   </div>
 </div>
 
 <script src="vendor/pica.min.js"></script>
-<script type="module" src="foto.js?v=revisao-foto"></script>
+<script type="module" src="foto.js?v=seta-foto"></script>
   <script type="module" src="feedback.js"></script>
   <script src="pwa.js"></script>
   <script src="accessibility.js" defer></script>
